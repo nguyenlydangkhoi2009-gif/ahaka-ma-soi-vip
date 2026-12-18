@@ -3,11 +3,11 @@
 Chỉ dùng thư viện chuẩn Python để chạy nhẹ trên Render Free.
 Gemini key: biến môi trường GEMINI_API_KEY trên Render, hoặc key người chơi
 tự nhập trong trình duyệt (gửi kèm từng request, server không lưu)."""
-import base64, json, os, random, re, secrets, threading, time, urllib.request, urllib.error
+import base64, gzip, json, os, random, re, secrets, sqlite3, threading, time, urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
-VERSION = "1.1.0"
+VERSION = "2.0.0"
 PORT = int(os.environ.get("PORT", "10000"))
 GEMINI_BASE = os.environ.get("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
@@ -17,6 +17,11 @@ try:
     ICON_BYTES = base64.b64decode(ICON_WEBP_B64)
 except Exception:
     ICON_BYTES = b""
+try:
+    from icons_data import ICONS as _ICONS_B64
+    ICON_FILES = {k: base64.b64decode(v) for k, v in _ICONS_B64.items()}
+except Exception:
+    ICON_FILES = {}
 
 ROLES = {
     "alpha":   {"name": "Sói Chúa",  "icon": "👑🐺", "team": "wolf",    "desc": "Đầu đàn bầy sói. Phiếu cắn đêm của bạn tính gấp đôi. Ban ngày hãy giả làm dân làng thật khéo."},
@@ -35,29 +40,55 @@ ROLE_POOL = ["alpha", "wolf", "wolf", "wolf", "seer", "witch", "guard",
              "villager", "villager", "villager", "villager", "villager"]
 
 AI_PROFILES = [
-    ("Kaito_07", "🦊", "Thách Đấu", "lạnh lùng, phân tích logic, ít nói nhưng câu nào chất câu đó"),
-    ("MiuMiu", "🐱", "Kim Cương", "dễ thương, hay dùng emoji, nhưng quan sát rất kỹ"),
-    ("SóiĐêm", "🌙", "Cao Thủ", "ngầu, thích khiêu khích, hay đùa cợt"),
-    ("BéNa", "🌸", "Bạch Kim", "ngây thơ, hay hỏi ngược, dễ bị dắt nhưng trực giác tốt"),
-    ("HoàngTửGió", "⚡", "Kim Cương", "nóng tính, quyết đoán, ghét vòng vo"),
-    ("LunaChan", "✨", "Thách Đấu", "bí ẩn, nói nửa vời, thích thả hint"),
-    ("TíNị", "🐸", "Vàng", "hài hước, meme, hay phá bầu không khí căng thẳng"),
-    ("MắtBão", "👁️", "Cao Thủ", "sắc bén, hay bắt bẻ từng câu chữ"),
-    ("CôBaSàiGòn", "💅", "Bạch Kim", "thẳng tính, nói giọng miền Nam, không nể ai"),
-    ("ShadowVN", "🥷", "Thách Đấu", "im lặng quan sát, chỉ lên tiếng khi chắc chắn"),
-    ("Pikachu99", "⚡", "Vàng", "nhiệt tình, hay spam, dễ bị cuốn theo đám đông"),
-    ("HắcLong", "🐉", "Kim Cương", "tự tin, thích dẫn dắt làng, giọng thủ lĩnh"),
-    ("YukiHime", "❄️", "Cao Thủ", "nhẹ nhàng, lịch sự, lập luận chặt chẽ"),
-    ("ÔngKẹ", "👺", "Bạch Kim", "cọc cằn, hay nghi ngờ tất cả, khó tính"),
-    ("MâyTrắng", "☁️", "Kim Cương", "hiền, hay bênh người yếu thế, ghét treo oan"),
-    ("RồngĐen", "🔥", "Thách Đấu", "máu lửa, thích all-in, không sợ chết"),
-    ("Sakura", "🌺", "Bạch Kim", "dịu dàng nhưng ghi nhớ mọi chi tiết nhỏ"),
-    ("BóngMa", "👻", "Cao Thủ", "ít nói, thỉnh thoảng buông một câu lạnh sống lưng"),
+    ("Kaito_07", "av0", "Thách Đấu", "lạnh lùng, phân tích logic, ít nói nhưng câu nào chất câu đó"),
+    ("MiuMiu", "av1", "Kim Cương", "dễ thương, hay dùng emoji, nhưng quan sát rất kỹ"),
+    ("SóiĐêm", "av2", "Cao Thủ", "ngầu, thích khiêu khích, hay đùa cợt"),
+    ("BéNa", "av4", "Bạch Kim", "ngây thơ, hay hỏi ngược, dễ bị dắt nhưng trực giác tốt"),
+    ("HoàngTửGió", "av3", "Kim Cương", "nóng tính, quyết đoán, ghét vòng vo"),
+    ("LunaChan", "av5", "Thách Đấu", "bí ẩn, nói nửa vời, thích thả hint"),
+    ("TíNị", "av6", "Vàng", "hài hước, meme, hay phá bầu không khí căng thẳng"),
+    ("MắtBão", "av7", "Cao Thủ", "sắc bén, hay bắt bẻ từng câu chữ"),
+    ("CôBaSàiGòn", "av8", "Bạch Kim", "thẳng tính, nói giọng miền Nam, không nể ai"),
+    ("ShadowVN", "av9", "Thách Đấu", "im lặng quan sát, chỉ lên tiếng khi chắc chắn"),
+    ("Pikachu99", "av10", "Vàng", "nhiệt tình, hay spam, dễ bị cuốn theo đám đông"),
+    ("HắcLong", "av11", "Kim Cương", "tự tin, thích dẫn dắt làng, giọng thủ lĩnh"),
+    ("YukiHime", "av12", "Cao Thủ", "nhẹ nhàng, lịch sự, lập luận chặt chẽ"),
+    ("ÔngKẹ", "av13", "Bạch Kim", "cọc cằn, hay nghi ngờ tất cả, khó tính"),
+    ("MâyTrắng", "av14", "Kim Cương", "hiền, hay bênh người yếu thế, ghét treo oan"),
+    ("RồngĐen", "av15", "Thách Đấu", "máu lửa, thích all-in, không sợ chết"),
 ]
 RANKS = {"Vàng": "🥇", "Bạch Kim": "💠", "Kim Cương": "💎", "Cao Thủ": "🏆", "Thách Đấu": "👑"}
 
 GAMES = {}
 LOCK = threading.Lock()
+DB_PATH = os.environ.get("GAME_DB", os.path.join(os.path.dirname(os.path.abspath(__file__)), "games.db"))
+_db_lock = threading.Lock()
+def _db():
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn.execute("CREATE TABLE IF NOT EXISTS games (id TEXT PRIMARY KEY, data TEXT, updated REAL)")
+    return conn
+def save_game(game):
+    try:
+        with _db_lock:
+            conn = _db()
+            conn.execute("INSERT OR REPLACE INTO games VALUES (?,?,?)",
+                         (game["id"], json.dumps(game, ensure_ascii=False), time.time()))
+            conn.execute("DELETE FROM games WHERE updated < ?", (time.time() - 3*86400,))
+            conn.commit(); conn.close()
+    except Exception:
+        pass
+def load_game(gid):
+    if gid in GAMES: return GAMES[gid]
+    try:
+        with _db_lock:
+            conn = _db()
+            row = conn.execute("SELECT data FROM games WHERE id=?", (gid,)).fetchone()
+            conn.close()
+        if row:
+            game = json.loads(row[0]); GAMES[gid] = game; return game
+    except Exception:
+        pass
+    return None
 
 def now_ms(): return int(time.time() * 1000)
 
@@ -80,7 +111,7 @@ def game_state(game):
                   "role_desc": ROLES[me["role"]]["desc"], "team": ROLES[me["role"]]["team"],
                   "alive": me["alive"]},
           "chat": game["chat"][-80:], "log": game["log"][-30:],
-          "winner": game["winner"], "win_text": game["win_text"],
+          "winner": game["winner"], "win_text": game["win_text"], "claims": game.get("claims", []),
           "gemini_env": bool(GEMINI_ENV_KEY), "model": GEMINI_MODEL}
     if game["lovers"] and me["id"] in game["lovers"]:
         partner = next(p for p in game["players"] if p["id"] in game["lovers"] and p["id"] != me["id"])
@@ -126,6 +157,16 @@ def kill(game, player, cause, deaths):
                    "role_name": ROLES[player["role"]]["name"], "role_icon": ROLES[player["role"]]["icon"],
                    "cause": cause})
     add_log(game, f"💀 {player['name']} đã chết — {cause}. Thân phận: {ROLES[player['role']]['icon']} {ROLES[player['role']]['name']}", "death")
+    game.setdefault("death_history", []).append(
+        {"day": game["day"], "name": player["name"], "role": player["role"], "cause": cause})
+    # Ai từng vote người tốt vừa chết sẽ bị cả làng nghi thêm; vote trúng sói thì được tin hơn
+    for vh in game.get("vote_history", []):
+        for b in vh["ballots"]:
+            if b["target_id"] == player["id"] and b["voter_id"] != player["id"]:
+                delta = -1.2 if ROLES[player["role"]]["team"] == "wolf" else 0.9
+                for obs in alive(game):
+                    if obs["id"] not in (b["voter_id"],) and ROLES[obs["role"]]["team"] != "wolf":
+                        add_belief(game, obs["id"], b["voter_id"], delta)
     # Tình nhân chết theo
     if game["lovers"] and player["id"] in game["lovers"]:
         partner = next((p for p in game["players"] if p["id"] in game["lovers"] and p["id"] != player["id"]), None)
@@ -178,9 +219,34 @@ def new_game(name, avatar, mode):
             "witch_save": True, "witch_poison": True, "guard_last": None, "elder_shield": True,
             "suspicion": {p["id"]: random.uniform(0, 3.0) for p in players},
             "seer_known": {}, "pending_hunter": False, "night_ctx": None,
-            "created": time.time(), "discussed_day": 0}
+            "created": time.time(), "discussed_day": 0,
+            "beliefs": {}, "claims": [], "vote_history": [], "death_history": [],
+            "talk_count": {}, "fake_claim_done": False}
+    # Mỗi AI có "niềm tin" riêng về từng người: sói biết đồng đội, còn lại nghi ngờ ngẫu nhiên nhẹ
+    for p in players:
+        game["beliefs"][p["id"]] = {}
+        for q in players:
+            if q["id"] == p["id"]: continue
+            if ROLES[p["role"]]["team"] == "wolf" and ROLES[q["role"]]["team"] == "wolf":
+                game["beliefs"][p["id"]][q["id"]] = -10.0
+            else:
+                game["beliefs"][p["id"]][q["id"]] = round(random.uniform(0, 1.2), 2)
     add_log(game, f"🌕 Đêm {1} buông xuống ngôi làng. 16 người, 4 con sói đang ẩn nấp…", "night")
     return game
+
+def belief(game, voter_id, target_id):
+    return game.get("beliefs", {}).get(voter_id, {}).get(target_id, 0.0)
+
+def add_belief(game, voter_id, target_id, delta):
+    b = game.setdefault("beliefs", {}).setdefault(voter_id, {})
+    b[target_id] = round(max(-10.0, min(30.0, b.get(target_id, 0.0) + delta)), 2)
+
+def top_suspects(game, voter, n=2):
+    cands = [p for p in alive(game) if p["id"] != voter["id"]]
+    return sorted(cands, key=lambda p: belief(game, voter["id"], p["id"]), reverse=True)[:n]
+
+def claimed_seers(game):
+    return [c["pid"] for c in game.get("claims", []) if c.get("role_claim") == "seer"]
 
 # ---------- Đêm ----------
 def compute_night(game, action):
@@ -210,7 +276,11 @@ def compute_night(game, action):
             protected = by_id(game, action["target"])
         else:
             cands = [p for p in al if p["id"] != game["guard_last"]]
-            protected = weighted_pick(cands, [1 + (2 if p["role"] in ("seer", "witch") else 0) for p in cands])
+            seers_claimed = claimed_seers(game)
+            protected = weighted_pick(cands, [
+                1 + (6 if p["id"] in seers_claimed else 0)
+                + game.get("talk_count", {}).get(p["id"], 0) * 0.25
+                - max(0.0, belief(game, guard["id"], p["id"])) * 0.4 for p in cands])
         if protected:
             if protected["id"] == game["guard_last"] and guard["id"] == me["id"]:
                 ctx["events"].append("🛡️ Không thể bảo vệ cùng một người hai đêm liên tiếp — lá chắn đêm nay bị hủy.")
@@ -225,7 +295,7 @@ def compute_night(game, action):
             tgt = by_id(game, action["target"])
         else:
             cands = [p for p in al if p["id"] != seer["id"] and p["id"] not in game["seer_known"]]
-            tgt = weighted_pick(cands, [1 + game["suspicion"].get(p["id"], 0) for p in cands]) if cands else None
+            tgt = weighted_pick(cands, [0.4 + max(0.0, belief(game, seer["id"], p["id"])) ** 1.5 for p in cands]) if cands else None
         if tgt:
             is_wolf = ROLES[tgt["role"]]["team"] == "wolf"
             game["seer_known"][tgt["id"]] = "wolf" if is_wolf else "good"
@@ -242,7 +312,15 @@ def compute_night(game, action):
                 votes[tgt["id"]] = votes.get(tgt["id"], 0) + (2 if w["role"] == "alpha" else 1)
                 continue
         cands = [p for p in al if ROLES[p["role"]]["team"] != "wolf"]
-        tgt = weighted_pick(cands, [ai_suspicion_weight(game, w, p) for p in cands])
+        seers_claimed = claimed_seers(game)
+        def wolf_target_score(p):
+            score = 1.0 + game.get("talk_count", {}).get(p["id"], 0) * 0.35
+            if p["id"] in seers_claimed: score += 7
+            if p["role"] in ("seer", "witch", "guard"): score += 1.6
+            # người bị làng nghi nhiều thì để làng tự treo, sói không phí lượt cắn
+            score -= min(2.0, game["suspicion"].get(p["id"], 0) * 0.25)
+            return max(0.15, score)
+        tgt = weighted_pick(cands, [wolf_target_score(p) for p in cands])
         votes[tgt["id"]] = votes.get(tgt["id"], 0) + (2 if w["role"] == "alpha" else 1)
     victim_id = max(votes, key=votes.get) if votes else None
     ctx["victim_id"] = victim_id
@@ -257,12 +335,15 @@ def resolve_night(game, ctx, witch_action):
     witch = next((p for p in alive(game) if p["role"] == "witch"), None)
     poison_target = None
     if witch and witch["id"] != me["id"]:
-        if victim and game["witch_save"] and (victim["role"] in ("seer", "witch", "guard") or random.random() < 0.25):
+        victim_trusted = victim and belief(game, witch["id"], victim["id"]) < 1.0
+        if victim and game["witch_save"] and (victim["id"] in claimed_seers(game)
+                or victim["role"] in ("seer", "guard") or (victim_trusted and random.random() < 0.5)):
             saved = True; game["witch_save"] = False
-        elif game["witch_poison"] and random.random() < 0.35:
-            cands = [p for p in alive(game) if p["id"] != witch["id"]]
-            poison_target = weighted_pick(cands, [0.3 + game["suspicion"].get(p["id"], 0) for p in cands])
-            game["witch_poison"] = False
+        elif game["witch_poison"]:
+            suspects = top_suspects(game, witch, 1)
+            if suspects and belief(game, witch["id"], suspects[0]["id"]) > 3.2:
+                poison_target = suspects[0]
+                game["witch_poison"] = False
     elif witch and witch["id"] == me["id"] and witch_action:
         if witch_action.get("save") and game["witch_save"]:
             saved = True; game["witch_save"] = False
@@ -325,20 +406,71 @@ JESTER_LINES = [
     "Tui biết hết mọi thứ nhưng tui không nói đâu 🤫",
 ]
 
+def evidence_line(game, sp, target):
+    """Một câu suy luận dựa trên dữ kiện thật của ván: phiếu vote, người chết, claim."""
+    opts = []
+    for vh in game.get("vote_history", []):
+        voted = [b for b in vh["ballots"] if b["voter_id"] == target["id"]]
+        dead_good = [d for d in game.get("death_history", [])
+                     if ROLES[d["role"]]["team"] != "wolf"]
+        if voted and any(voted[0]["target"] == d["name"] for d in dead_good):
+            opts.append(f"hôm qua {target['name']} vote treo người tốt, giờ nghĩ lại thấy cấn lắm")
+        got = vh["tally"].get(target["id"], 0)
+        if got >= 3:
+            opts.append(f"{target['name']} từng ăn {got} phiếu mà vẫn sống, sói che nhau hay sao?")
+    for c in game.get("claims", []):
+        if c["pid"] != target["id"] and c.get("accused") == target["name"]:
+            opts.append(f"{c['name']} đã chỉ mặt {target['name']} là sói, tui tin hướng này")
+    if game.get("talk_count", {}).get(target["id"], 0) == 0 and game["day"] > 1:
+        opts.append(f"{target['name']} im lặng từ đầu tới giờ, dân thật ai lại trốn kỹ vậy")
+    if not opts:
+        opts = [f"cách {target['name']} nói chuyện cứ né né, tui không yên tâm",
+                f"tui để ý {target['name']} hay hùa theo người khác chứ không tự suy luận",
+                f"trực giác tui mách {target['name']} có vấn đề, ai có thông tin gì không"]
+    return random.choice(opts)
+
 def fallback_chat(game, speakers, player_msg):
     msgs = []
-    al = alive(game)
+    me = game["players"][0]
     for sp in speakers:
-        cands = [p for p in al if p["id"] != sp["id"]]
-        tgt = weighted_pick(cands, [0.5 + game["suspicion"].get(p["id"], 0) for p in cands])
-        pool = WOLF_LINES if ROLES[sp["role"]]["team"] == "wolf" else (JESTER_LINES if sp["role"] == "jester" else FALLBACK_LINES)
-        text = random.choice(pool).format(t=tgt["name"])
-        if player_msg and random.random() < 0.4:
+        suspects = [x for x in top_suspects(game, sp, 3) if x["alive"]]
+        # sói không bao giờ buộc tội đồng đội thật
+        if ROLES[sp["role"]]["team"] == "wolf":
+            suspects = [x for x in suspects if ROLES[x["role"]]["team"] != "wolf"] or suspects
+        target = suspects[0] if suspects else random.choice(alive(game))
+        accused_me = player_msg and sp["name"].lower() in player_msg.lower()
+        if sp["role"] == "seer" and any(game["seer_known"].get(x["id"]) == "wolf" for x in alive(game)):
+            wolf = next(x for x in alive(game) if game["seer_known"].get(x["id"]) == "wolf")
             text = random.choice([
-                f"Ừm, {game['players'][0]['name']} nói cũng có lý… nhưng tui vẫn nghi {tgt['name']} hơn",
-                f"{game['players'][0]['name']} ơi, bạn chắc chứ? Lỡ treo oan là làng mất người đó",
-                f"Đồng ý với {game['players'][0]['name']} phần nào. {tgt['name']} giải thích đi!",
+                f"Tui nói thẳng luôn: {wolf['name']} là sói. Tin tui, vote {wolf['name']} đi!",
+                f"Đừng vòng vo nữa, {wolf['name']} chính là sói, tui chắc chắn.",
             ])
+        elif accused_me:
+            text = random.choice([
+                f"{me['name']} ơi oan cho tui quá, tui mà là sói thì đã không nói nhiều vậy đâu. Nhìn {target['name']} kìa!",
+                f"Sao lại nghi tui? {(lambda t: t[0].upper()+t[1:])(evidence_line(game, sp, target))} đó.",
+                f"Tui thề tui là dân. {me['name']} bị sói dắt rồi, {target['name']} mới đáng ngờ.",
+            ])
+        elif sp["role"] == "jester":
+            text = random.choice([
+                "Vote tui đi, tui là sói nè, treo tui là làng thắng chắc 😈",
+                f"Ai cũng đáng ngờ hết, nhất là tui. Còn {target['name']} thì hên xui kkk",
+                "Tui biết ai là sói đó nhưng tui không nói đâu 🤫",
+            ])
+        elif ROLES[sp["role"]]["team"] == "wolf":
+            text = random.choice([
+                f"Tui phân tích kỹ rồi, {evidence_line(game, sp, target)}. Vote {target['name']} là hợp lý nhất.",
+                f"Đừng để sói dắt mũi. {target['name']} mới là người cần treo hôm nay.",
+                f"Tui là dân làng chính hiệu nha. Theo tui {target['name']} khả nghi nhất.",
+            ])
+        else:
+            text = random.choice([
+                f"{(lambda t: t[0].upper()+t[1:])(evidence_line(game, sp, target))}. Tui nghiêng về vote {target['name']}.",
+                f"Mọi người nghe nè: {evidence_line(game, sp, target)}. {target['name']} giải thích đi!",
+                f"Chưa chắc 100% nhưng {target['name']} là lựa chọn tệ nhất của làng nếu để sống thêm đêm nữa.",
+            ])
+        if player_msg and not accused_me and random.random() < 0.35:
+            text = f"{me['name']} nói có điểm đúng đó. " + text
         msgs.append(add_chat(game, sp, text))
     return msgs
 
@@ -348,21 +480,54 @@ def gemini_chat(game, speakers, player_msg, user_key):
         return None, "no_key"
     al = alive(game)
     roster = ", ".join(f"{p['name']}({'bạn' if p['id']=='you' else 'AI'})" for p in al)
-    speaker_desc = "\n".join(
-        f"- {s['name']}: tính cách {s['personality']}; vai bí mật của riêng người này: {ROLES[s['role']]['name']}"
-        + (" (là sói: phải giả dân làng, đổ tội cho người khác, tuyệt đối không lộ)" if ROLES[s['role']]["team"] == "wolf"
-           else " (là Kẻ Ngốc: cố tình nói năng đáng ngờ để bị treo cổ)" if s["role"] == "jester" else "")
-        for s in speakers)
     recent = "\n".join(f"{m['name']}: {m['text']}" for m in game["chat"][-14:]) or "(chưa ai nói)"
     dead = ", ".join(f"{p['name']}({ROLES[p['role']]['name']})" for p in game["players"] if not p["alive"]) or "chưa ai"
-    prompt = f"""Bạn điều khiển các nhân vật AI trong game Ma Sói tiếng Việt. Ngày {game['day']}, giai đoạn thảo luận ban ngày.
-Người còn sống: {roster}. Đã chết: {dead}.
+    facts = []
+    if game.get("death_history"):
+        facts.append("Người đã chết: " + "; ".join(
+            f"{d['name']} là {ROLES[d['role']]['name']} ({d['cause']})" for d in game["death_history"]))
+    if game.get("vote_history"):
+        vh = game["vote_history"][-1]
+        facts.append("Phiếu vote gần nhất: " + ", ".join(
+            f"{b['voter']}→{b['target']}" for b in vh["ballots"]))
+    if game.get("claims"):
+        facts.append("Đã có người nhận vai: " + "; ".join(
+            f"{c['name']} nhận là {ROLES[c['role_claim']]['name']}"
+            + (f", tố {c['accused']} là sói" if c.get("accused") else "")
+            for c in game["claims"]))
+    def private_knowledge(sp):
+        lines = []
+        sus = top_suspects(game, sp, 2)
+        if sus:
+            lines.append("nghi nhất: " + ", ".join(x["name"] for x in sus))
+        if ROLES[sp["role"]]["team"] == "wolf":
+            mates = [x["name"] for x in alive(game)
+                     if x["id"] != sp["id"] and ROLES[x["role"]]["team"] == "wolf"]
+            lines.append("đồng đội sói còn sống: " + (", ".join(mates) or "không còn ai")
+                         + " — tuyệt đối không tố đồng đội, phải diễn như dân làng, đẩy nghi ngờ sang người khác")
+        if sp["role"] == "seer" and game["seer_known"]:
+            known = []
+            for pid, res in game["seer_known"].items():
+                pp = by_id(game, pid)
+                if pp: known.append(f"{pp['name']}={'SÓI' if res=='wolf' else 'người tốt'}")
+            lines.append("kết quả soi của riêng bạn: " + ", ".join(known)
+                         + " — cân nhắc lộ diện tố sói nếu đã chắc, nhưng lộ sớm sẽ bị sói cắn")
+        if sp["role"] == "jester":
+            lines.append("mục tiêu: bị làng treo cổ để thắng một mình, hãy nói năng đáng ngờ")
+        return "; ".join(lines)
+    speaker_desc = "\n".join(
+        f"- {sp['name']}: tính cách {sp['personality']}; vai bí mật: {ROLES[sp['role']]['name']}; "
+        f"trí nhớ riêng: {private_knowledge(sp)}"
+        for sp in speakers)
+    prompt = f"""Bạn điều khiển các nhân vật AI trong game Ma Sói tiếng Việt. Đây là ván chơi thật, không dàn dựng: mỗi nhân vật tự suy luận từ dữ kiện và trí nhớ riêng để thắng cho phe của mình.
+Ngày {game['day']}, thảo luận ban ngày. Người còn sống: {roster}.
+Dữ kiện công khai: {' | '.join(facts) if facts else 'chưa có gì đặc biệt'}
 Lịch sử chat gần đây:
 {recent}
 {f"Người chơi thật vừa nói: {player_msg}" if player_msg else "Bắt đầu thảo luận hôm nay."}
-Viết đúng {len(speakers)} tin nhắn chat, mỗi nhân vật dưới đây nói 1 tin, đúng thứ tự:
+Viết đúng {len(speakers)} tin nhắn, mỗi nhân vật dưới đây nói 1 tin, đúng thứ tự:
 {speaker_desc}
-Yêu cầu: tiếng Việt đời thường như chat game thật (có thể viết tắt, emoji ít, thỉnh thoảng sai chính tả nhẹ), 1-2 câu ngắn mỗi tin. Nhân vật phải phản ứng với nhau và với người chơi thật, buộc tội/bênh vực theo tên cụ thể, suy luận từ diễn biến. Không ai được tiết lộ vai của người khác; sói phải nói dối khéo. Không nhắc tới AI, prompt hay Gemini.
+Yêu cầu: tiếng Việt chat game đời thường (viết tắt, emoji ít), 1-2 câu ngắn. Phải dùng dữ kiện thật: nhắc phiếu vote, người đã chết, lời tố trước đó. Ai bị tố phải tự vệ và phản công. Sói nói dối khéo, có thể nhận vơ vai tốt. Tiên tri có sói thật trong tay thì tố quyết liệt. Không ai tiết lộ vai của người khác ngoài điều mình biết. Không nhắc tới AI, prompt hay Gemini. Càng về cuối ngày càng căng thẳng, chốt vote rõ ràng.
 Chỉ trả về JSON array: [{{"name":"tên","text":"nội dung"}}]"""
     body = json.dumps({
         "systemInstruction": {"parts": [{"text": "Bạn là đạo diễn chat game Ma Sói, chỉ trả JSON hợp lệ."}]},
@@ -392,30 +557,100 @@ Chỉ trả về JSON array: [{{"name":"tên","text":"nội dung"}}]"""
     except Exception:
         return None, "error"
 
+def maybe_claim(game):
+    """AI tự quyết định lộ diện: tiên tri thật tố sói, sói nhận vơ tiên tri để dắt làng."""
+    msgs = []
+    al = alive(game)
+    seer = next((x for x in al if x["role"] == "seer" and x["id"] != "you"), None)
+    known_wolves = [x for x in al if game["seer_known"].get(x["id"]) == "wolf"]
+    already = {c["pid"] for c in game.get("claims", [])}
+    if seer and known_wolves and seer["id"] not in already and game["day"] >= 2:
+        wolf = known_wolves[0]
+        game["claims"].append({"pid": seer["id"], "name": seer["name"], "role_claim": "seer",
+                                "accused": wolf["name"], "day": game["day"]})
+        for obs in al:
+            if obs["id"] not in (seer["id"], wolf["id"]) and ROLES[obs["role"]]["team"] != "wolf":
+                add_belief(game, obs["id"], wolf["id"], 4.0)
+                add_belief(game, obs["id"], seer["id"], -1.0)
+        msgs.append(add_chat(game, seer,
+            f"Tui lộ diện luôn: tui là Tiên Tri 🔮 Đêm qua tui soi {wolf['name']} — SÓI thật! "
+            f"Cả làng vote {wolf['name']}, Bảo Vệ nhớ che tui đêm nay!"))
+        add_log(game, f"🔮 {seer['name']} nhận là Tiên Tri và tố {wolf['name']} là sói!", "claim")
+        return msgs
+    # Sói nhận vơ tiên tri khi chưa ai claim và ván đã vào guồng
+    wolves = [x for x in al if ROLES[x["role"]]["team"] == "wolf" and x["id"] != "you"]
+    if (wolves and not game.get("claims") and not game.get("fake_claim_done")
+            and game["day"] >= 2 and random.random() < 0.8):
+        faker = random.choice(wolves)
+        victims = [x for x in al if ROLES[x["role"]]["team"] != "wolf" and x["id"] != "you"]
+        if victims:
+            victim = max(victims, key=lambda x: game["suspicion"].get(x["id"], 0))
+            game["fake_claim_done"] = True
+            game["claims"].append({"pid": faker["id"], "name": faker["name"], "role_claim": "seer",
+                                    "accused": victim["name"], "day": game["day"]})
+            for obs in al:
+                if obs["id"] not in (faker["id"], victim["id"]) and ROLES[obs["role"]]["team"] != "wolf":
+                    add_belief(game, obs["id"], victim["id"], 2.6)
+            msgs.append(add_chat(game, faker,
+                f"Không giấu nữa, tui là Tiên Tri 🔮 Tui soi rồi: {victim['name']} là sói! "
+                f"Vote {victim['name']} ngay, đừng để nó cắn thêm đêm nay!"))
+            add_log(game, f"🔮 {faker['name']} nhận là Tiên Tri và tố {victim['name']} là sói!", "claim")
+    return msgs
+
 def discuss(game, player_msg, user_key):
     me = game["players"][0]
+    claim_msgs = maybe_claim(game)
     if player_msg and me["alive"]:
         add_chat(game, me, player_msg)
-        # Phân tích lời buộc tội của người chơi -> tăng nghi ngờ
+        game["talk_count"]["you"] = game.get("talk_count", {}).get("you", 0) + 1
         low = player_msg.lower()
+        # Người chơi nhận vai trong chat -> ghi claim, AI phản ứng theo
+        for role_key, words in (("seer", ("tiên tri", "tien tri")), ("witch", ("phù thủy",)),
+                                ("guard", ("bảo vệ",)), ("hunter", ("thợ săn",))):
+            if any(w in low for w in words) and any(w in low for w in ("tui là", "mình là", "tôi là", "là tui")):
+                if "you" not in {c["pid"] for c in game.get("claims", [])}:
+                    game["claims"].append({"pid": "you", "name": me["name"],
+                                            "role_claim": role_key, "accused": None, "day": game["day"]})
+                    add_log(game, f"📣 {me['name']} nhận là {ROLES[role_key]['name']}!", "claim")
         for p in alive(game):
             if p["id"] != "you" and p["name"].lower() in low:
                 if any(w in low for w in ("sói", "soi", "nghi", "vote", "treo", "giết", "đáng ngờ")):
-                    game["suspicion"][p["id"]] = game["suspicion"].get(p["id"], 0) + 1.2
+                    game["suspicion"][p["id"]] = game["suspicion"].get(p["id"], 0) + 1.4
+                    for obs in alive(game):
+                        if obs["id"] not in ("you", p["id"]) and ROLES[obs["role"]]["team"] != "wolf":
+                            add_belief(game, obs["id"], p["id"], 0.55)
                 if any(w in low for w in ("tin", "tốt", "không phải")):
                     game["suspicion"][p["id"]] = max(0, game["suspicion"].get(p["id"], 0) - 0.8)
-    speakers = [p for p in alive(game) if p["id"] != "you"]
-    random.shuffle(speakers)
-    n = 4 if player_msg else 7
-    speakers = speakers[:n]
+                    for obs in alive(game):
+                        if obs["id"] not in ("you", p["id"]):
+                            add_belief(game, obs["id"], p["id"], -0.35)
+    # Chọn người nói theo tình huống: người bị tố, người đang bị nghi nhất, người claim, rồi ngẫu nhiên
+    pool = [p for p in alive(game) if p["id"] != "you"]
+    random.shuffle(pool)
+    def relevance(p):
+        score = random.random()
+        if player_msg and p["name"].lower() in player_msg.lower(): score += 5
+        if p["id"] in claimed_seers(game): score += 2.5
+        score += min(2.0, game["suspicion"].get(p["id"], 0) * 0.35)
+        if p["role"] == "seer" and any(game["seer_known"].get(x["id"]) == "wolf" for x in alive(game)):
+            score += 3
+        return score
+    pool.sort(key=relevance, reverse=True)
+    speakers = pool[:(5 if player_msg else 8)]
     msgs, source = gemini_chat(game, speakers, player_msg, user_key)
     if not msgs:
         msgs = fallback_chat(game, speakers, player_msg)
         source = "fallback:" + source
+    msgs = claim_msgs + msgs
+    # Nghe nhau nói -> cập nhật niềm tin + độ nghi công khai
     for m in msgs:
+        game["talk_count"][m["pid"]] = game.get("talk_count", {}).get(m["pid"], 0) + 1
         for p in alive(game):
             if p["id"] != m["pid"] and p["name"].lower() in m["text"].lower():
                 game["suspicion"][p["id"]] = game["suspicion"].get(p["id"], 0) + 0.45
+                for obs in alive(game):
+                    if obs["id"] not in (m["pid"], p["id"]) and ROLES[obs["role"]]["team"] != "wolf":
+                        add_belief(game, obs["id"], p["id"], 0.22)
     return msgs, source
 
 # ---------- Bỏ phiếu ----------
@@ -435,10 +670,18 @@ def do_vote(game, target_id):
                 tgt = weighted_pick(cands, [0.5 + game["suspicion"].get(x["id"], 0) for x in cands])
         else:
             cands = [x for x in al if x["id"] != p["id"]]
-            hard = 1.6 if game["mode"] == "vip" else 1.0
-            tgt = weighted_pick(cands, [(ai_suspicion_weight(game, p, x)) ** hard for x in cands])
+            hard = 1.9 if game["mode"] == "vip" else 1.3
+            if ROLES[p["role"]]["team"] == "wolf":
+                # sói hùa theo người làng đang nghi nhất để treo oan
+                cands = [x for x in cands if ROLES[x["role"]]["team"] != "wolf"] or cands
+                tgt = weighted_pick(cands, [(0.4 + game["suspicion"].get(x["id"], 0)) ** hard for x in cands])
+            elif p["role"] == "seer" and any(game["seer_known"].get(x["id"]) == "wolf" for x in cands):
+                tgt = next(x for x in cands if game["seer_known"].get(x["id"]) == "wolf")
+            else:
+                tgt = weighted_pick(cands, [(0.35 + max(0.0, belief(game, p["id"], x["id"]))) ** hard for x in cands])
         tally[tgt["id"]] = tally.get(tgt["id"], 0) + 1
         ballots.append({"voter": p["name"], "voter_id": p["id"], "target": tgt["name"], "target_id": tgt["id"]})
+    game.setdefault("vote_history", []).append({"day": game["day"], "ballots": ballots, "tally": tally})
     deaths, events = [], []
     if tally:
         top = max(tally.values())
@@ -469,14 +712,22 @@ def do_vote(game, target_id):
 
 # ---------- HTTP ----------
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass
-    def send_json(self, obj, code=200):
-        body = json.dumps(obj, ensure_ascii=False).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+    def _send(self, body, ctype, code=200, cache="no-store"):
+        if len(body) > 1024 and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+            body = gzip.compress(body, 6)
+            self.send_response(code)
+            self.send_header("Content-Encoding", "gzip")
+        else:
+            self.send_response(code)
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.end_headers(); self.wfile.write(body)
+    def send_json(self, obj, code=200):
+        self._send(json.dumps(obj, ensure_ascii=False).encode(),
+                   "application/json; charset=utf-8", code)
     def read_json(self):
         n = int(self.headers.get("Content-Length") or 0)
         if n > 20000: return {}
@@ -487,29 +738,21 @@ class Handler(BaseHTTPRequestHandler):
         return k if 10 <= len(k) <= 200 else ""
     def get_game(self, gid):
         with LOCK:
-            # dọn ván cũ quá 3 giờ
-            for k in [k for k, v in GAMES.items() if time.time() - v["created"] > 10800]:
-                del GAMES[k]
-            return GAMES.get(gid)
+            return load_game(gid)
 
     def do_GET(self):
         path = urlparse(self.path).path
         if path in ("/", "/index.html"):
-            body = HTML_PAGE.encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers(); self.wfile.write(body)
+            self._send(HTML_BYTES, "text/html; charset=utf-8", cache="no-cache")
         elif path in ("/icon.webp", "/favicon.ico"):
             if not ICON_BYTES: return self.send_json({"error": "no icon"}, 404)
-            self.send_response(200)
-            self.send_header("Content-Type", "image/webp")
-            self.send_header("Content-Length", str(len(ICON_BYTES)))
-            self.send_header("Cache-Control", "public, max-age=86400")
-            self.end_headers(); self.wfile.write(ICON_BYTES)
+            self._send(ICON_BYTES, "image/webp", cache="public, max-age=604800, immutable")
+        elif path.startswith("/icons/") and path.endswith(".webp"):
+            data = ICON_FILES.get(path[len("/icons/"):-len(".webp")])
+            if not data: return self.send_json({"error": "no icon"}, 404)
+            self._send(data, "image/webp", cache="public, max-age=604800, immutable")
         elif path == "/api/health":
-            self.send_json({"ok": True, "version": VERSION, "gemini_env": bool(GEMINI_ENV_KEY), "model": GEMINI_MODEL})
+            self.send_json({"ok": True, "version": VERSION, "gemini_env": bool(GEMINI_ENV_KEY), "model": GEMINI_MODEL, "db": os.path.exists(DB_PATH), "icons": len(ICON_FILES)})
         elif path.startswith("/api/game/") and path.endswith("/state"):
             game = self.get_game(path.split("/")[3])
             if not game: return self.send_json({"error": "Ván không còn tồn tại (server vừa khởi động lại). Hãy ghép trận mới."}, 404)
@@ -522,10 +765,12 @@ class Handler(BaseHTTPRequestHandler):
         data = self.read_json()
         if path == "/api/match":
             name = re.sub(r"[<>]", "", str(data.get("name") or "Mặc")).strip()[:20] or "Mặc"
-            avatar = str(data.get("avatar") or "🐺")[:4]
+            avatar = str(data.get("avatar") or "icon")[:6]
             mode = data.get("mode") if data.get("mode") in ("normal", "vip") else "vip"
             game = new_game(name, avatar, mode)
-            with LOCK: GAMES[game["id"]] = game
+            with LOCK:
+                GAMES[game["id"]] = game
+                save_game(game)
             return self.send_json({"state": game_state(game)})
         if path == "/api/gemini/test":
             key = self.user_key() or GEMINI_ENV_KEY
@@ -566,23 +811,27 @@ class Handler(BaseHTTPRequestHandler):
                         and (game["witch_save"] or game["witch_poison"])):
                     victim = by_id(game, ctx["victim_id"]) if ctx["victim_id"] else None
                     protected = ctx["protected_id"] == ctx["victim_id"]
+                    save_game(game)
                     return self.send_json({"need_witch": True, "state": game_state(game),
                         "victim_name": victim["name"] if victim else None,
                         "victim_protected": protected,
                         "events": ctx["events"]})
                 result = resolve_night(game, ctx, data)
                 game["night_ctx"] = None
+                save_game(game)
                 return self.send_json({**result, "state": game_state(game)})
             if action_name == "discuss":
                 if game["phase"] != "day":
                     return self.send_json({"error": "Chỉ thảo luận ban ngày."}, 400)
                 msg = re.sub(r"[<>]", "", str(data.get("message") or "")).strip()[:300]
                 msgs, source = discuss(game, msg, self.user_key())
+                save_game(game)
                 return self.send_json({"messages": msgs, "source": source, "state": game_state(game)})
             if action_name == "vote":
                 if game["phase"] != "day":
                     return self.send_json({"error": "Chưa tới phiên bỏ phiếu."}, 400)
                 result = do_vote(game, data.get("target") if me["alive"] else None)
+                save_game(game)
                 return self.send_json({**result, "state": game_state(game)})
             if action_name == "hunter":
                 if not game["pending_hunter"]:
@@ -600,6 +849,7 @@ class Handler(BaseHTTPRequestHandler):
                         game["day"] += 1; game["phase"] = "night"
                     else:
                         game["phase"] = "day"
+                save_game(game)
                 return self.send_json({"deaths": deaths, "events": events, "state": game_state(game)})
 
 def main():
@@ -631,14 +881,15 @@ body.shake{animation:shake .5s}@keyframes shake{0%,100%{transform:none}20%{trans
 @keyframes floaty{50%{transform:translateY(-8px)}}
 .avaimg{width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block}
 .av{overflow:hidden;padding:0}.av img{width:100%;height:100%;object-fit:cover;display:block}
-.pcard .ava img{width:44px;height:44px;border-radius:13px;object-fit:cover;border:1.5px solid var(--gold)}
-.slot .ava img{width:46px;height:46px;border-radius:13px;object-fit:cover}
+.pcard .ava img{width:100%;height:100%;object-fit:cover;display:block}
+.slot .ava img{width:100%;height:100%;object-fit:cover;display:block}
 .radar .core img{width:104px;height:104px;border-radius:26px;object-fit:cover;box-shadow:0 0 30px rgba(245,196,81,.5)}
 .face .cardicon{width:168px;height:168px;border-radius:36px;border:2px solid var(--gold);box-shadow:0 0 44px rgba(245,196,81,.45)}
 h1{font-size:clamp(38px,8vw,68px);letter-spacing:2px;background:linear-gradient(180deg,#fff6da,var(--gold) 55%,#b97e10);-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:0 0 34px rgba(245,196,81,.25)}
 .logo p{color:var(--mut);margin-top:6px;font-size:15px}
 .vipbadge{display:inline-block;margin-top:10px;padding:5px 16px;border:1px solid var(--line);border-radius:99px;color:var(--gold2);background:rgba(245,196,81,.08);font-weight:700;letter-spacing:2px;font-size:12px}
-.panel{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:20px;backdrop-filter:blur(10px);box-shadow:0 18px 50px rgba(0,0,0,.5)}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:20px;box-shadow:0 18px 50px rgba(0,0,0,.5)}
+@media(min-width:821px){.panel{backdrop-filter:blur(6px)}}
 .grid2{display:grid;grid-template-columns:1.15fr .85fr;gap:16px;margin-top:20px}
 @media(max-width:820px){.grid2{grid-template-columns:1fr}}
 label{font-size:13px;color:var(--mut);font-weight:600;letter-spacing:.4px}
@@ -661,7 +912,13 @@ h2{font-size:19px;margin-bottom:12px;color:var(--gold2)}
 .small{font-size:13px;color:var(--mut);line-height:1.55}
 .roles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:14px}
 .rolecard{border:1px solid rgba(255,255,255,.12);border-radius:15px;padding:13px;background:rgba(255,255,255,.04)}
-.rolecard .ic{font-size:26px}.rolecard b{display:block;margin:5px 0 3px;font-size:14.5px}.rolecard span{font-size:12px;color:var(--mut);line-height:1.45;display:block}
+.rolecard .ic{width:76px;height:76px;border-radius:18px;overflow:hidden;border:1.5px solid var(--rc,var(--line));box-shadow:0 0 18px color-mix(in srgb,var(--rc,#f5c451) 45%,transparent)}
+.rolecard .ic img{width:100%;height:100%;object-fit:cover;display:block}
+.pcard .claimbadge{position:absolute;bottom:5px;right:6px;background:rgba(88,28,135,.92);border:1px solid #c084fc;color:#fff;font-size:10px;font-weight:800;border-radius:99px;padding:2px 7px}
+.face{--rc:var(--gold);border-color:var(--rc)}
+.face .roleimg{width:190px;height:190px;border-radius:26px;object-fit:cover;border:2px solid var(--rc);box-shadow:0 0 44px color-mix(in srgb,var(--rc) 55%,transparent)}
+.mycard img.roleimg{width:46px;height:46px;border-radius:13px;object-fit:cover;border:1.5px solid var(--gold)}
+#resumeBox{margin-top:18px;border-color:var(--gold);background:linear-gradient(150deg,rgba(245,196,81,.16),rgba(230,57,70,.1))}.rolecard b{display:block;margin:5px 0 3px;font-size:14.5px}.rolecard span{font-size:12px;color:var(--mut);line-height:1.45;display:block}
 .dsstatus{padding:11px 14px;border-radius:12px;font-size:13.5px;margin-bottom:12px;border:1px solid var(--line);background:rgba(0,0,0,.3);line-height:1.5}
 .hidden{display:none!important}
 /* ghép trận */
@@ -675,7 +932,7 @@ h2{font-size:19px;margin-bottom:12px;color:var(--gold2)}
 .slot{border:1.5px dashed rgba(255,255,255,.18);border-radius:15px;padding:12px;min-height:76px;color:var(--mut);font-size:13px;display:flex;align-items:center;justify-content:center;text-align:center}
 .slot.filled{border-style:solid;border-color:var(--line);background:rgba(245,196,81,.07);color:var(--txt);justify-content:flex-start;text-align:left;animation:pop .35s}
 @keyframes pop{from{transform:scale(.8);opacity:0}}
-.slot .ava{font-size:30px;margin-right:10px}.slot b{font-size:14.5px}.slot span{display:block;font-size:11.5px;color:var(--mut)}
+.slot .ava{width:48px;height:48px;flex:none;border-radius:13px;overflow:hidden;font-size:30px;margin-right:10px;line-height:48px;text-align:center}.slot b{font-size:14.5px}.slot span{display:block;font-size:11.5px;color:var(--mut)}
 /* game */
 .topbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0 14px}
 .phasepill{padding:9px 18px;border-radius:99px;font-weight:800;border:1px solid var(--line);background:rgba(0,0,0,.45)}
@@ -687,7 +944,7 @@ h2{font-size:19px;margin-bottom:12px;color:var(--gold2)}
 .pgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}
 @media(max-width:520px){.pgrid{grid-template-columns:repeat(3,1fr)}}
 .pcard{position:relative;border:1.5px solid rgba(255,255,255,.13);border-radius:16px;padding:11px 6px 9px;text-align:center;background:rgba(255,255,255,.045);transition:.15s;overflow:hidden}
-.pcard .ava{font-size:32px;line-height:1.15}
+.pcard .ava{width:52px;height:52px;margin:0 auto;border-radius:15px;overflow:hidden;font-size:32px;line-height:52px;background:rgba(255,255,255,.06)}
 .pcard b{display:block;font-size:12.5px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pcard span{font-size:10.5px;color:var(--mut);display:block}
 .pcard.you{border-color:var(--gold);background:linear-gradient(170deg,rgba(245,196,81,.2),rgba(0,0,0,.3));box-shadow:0 0 18px rgba(245,196,81,.25)}
@@ -706,7 +963,7 @@ h2{font-size:19px;margin-bottom:12px;color:var(--gold2)}
 #chat{flex:1;overflow-y:auto;padding:14px 2px;display:flex;flex-direction:column;gap:11px;scroll-behavior:smooth}
 .msg{display:flex;gap:9px;animation:msgIn .3s;max-width:92%}
 @keyframes msgIn{from{opacity:0;transform:translateY(9px)}}
-.msg .ava{font-size:24px;width:40px;height:40px;flex:none;border-radius:13px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center}
+.msg .ava{font-size:24px;width:40px;height:40px;flex:none;border-radius:13px;overflow:hidden;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center}
 .msg .bubble{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.09);border-radius:4px 15px 15px 15px;padding:8px 12px;font-size:14.5px;line-height:1.5;word-break:break-word}
 .msg .who{font-size:11.5px;color:var(--gold2);font-weight:700;margin-bottom:2px}
 .msg.me{align-self:flex-end;flex-direction:row-reverse}
@@ -746,6 +1003,14 @@ footer{text-align:center;color:var(--mut);font-size:12.5px;margin-top:34px;line-
   <div class="logo"><img class="gameicon" src="/icon.webp" alt="Icon Ma Sói VIP"><h1>MA SÓI VIP</h1>
   <p>1 mình bạn đấu <b>15 AI</b> biết chat, nói dối và đổ tội như người thật</p>
   <span class="vipbadge">✦ AHKAKA ARENA ✦ GEMINI AI ✦</span></div>
+  <div class="panel hidden" id="resumeBox">
+    <h2>🌕 Ván đang chơi dở</h2>
+    <p class="small" id="resumeInfo"></p>
+    <div class="btnrow">
+      <button class="btn" id="resumeBtn">▶️ Chơi tiếp ván này</button>
+      <button class="btn ghost" id="discardBtn">Bỏ ván, chơi mới</button>
+    </div>
+  </div>
   <div class="grid2">
     <div class="panel">
       <h2>⚔️ Vào trận</h2>
@@ -825,14 +1090,17 @@ const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 let S=null, selected=[], pickMode=null, pickMax=1, busy=false, renderedChat=new Set(), timerInt=null, soundOn=true, discussed=false;
 let myAvatar="icon", myMode="vip";
-const AVATARS=["icon","🐺","🦊","🐉","👑","🥷","🦉","🐯","🦄","👻","🔥"];
-function avaHTML(a){return a==="icon"?'<img src="/icon.webp" alt="icon">':esc(a)}
-const ROLE_INFO=[["👑🐺","Sói Chúa","Đầu đàn, phiếu cắn tính đôi"],["🐺","Ma Sói","Cắn người mỗi đêm"],["🔮","Tiên Tri","Soi thân phận"],["🧪","Phù Thủy","1 cứu + 1 độc"],["🛡️","Bảo Vệ","Chặn sói cắn"],["🏹","Thợ Săn","Chết kéo theo 1 người"],["💘","Thần Tình Yêu","Ghép đôi tình nhân"],["🃏","Kẻ Ngốc","Bị treo cổ là thắng"],["🧙","Già Làng","Thoát sói cắn 1 lần"],["🌾","Dân Làng","Phân tích & vote"]];
-for(let i=0;i<70;i++){const st=document.createElement("div");st.className="star";const z=Math.random()*2.2+.6;st.style.cssText=`left:${Math.random()*100}vw;top:${Math.random()*70}vh;width:${z}px;height:${z}px;opacity:${.35+Math.random()*.65};animation-delay:${Math.random()*3}s`;document.body.appendChild(st)}
+const AVATARS=["icon","av0","av1","av4","av5","av9","av11","av12","av15"];
+function avaHTML(a){if(a==="icon")return '<img src="/icon.webp" alt="icon">';
+  if(/^av\d+$/.test(a||""))return `<img src="/icons/${a}.webp" alt="" loading="lazy" decoding="async">`;
+  return esc(a)}
+const ROLE_INFO=[["alpha","Sói Chúa","Đầu đàn, phiếu cắn tính đôi","#e63946"],["wolf","Ma Sói","Cắn người mỗi đêm","#ff5964"],["seer","Tiên Tri","Soi thân phận","#a855f7"],["witch","Phù Thủy","1 cứu + 1 độc","#22c55e"],["guard","Bảo Vệ","Chặn sói cắn","#38bdf8"],["hunter","Thợ Săn","Chết kéo theo 1 người","#fb923c"],["cupid","Thần Tình Yêu","Ghép đôi tình nhân","#ec4899"],["jester","Kẻ Ngốc","Bị treo cổ là thắng","#e879f9"],["elder","Già Làng","Thoát sói cắn 1 lần","#8b5cf6"],["villager","Dân Làng","Phân tích & vote","#f5c451"]];
+const ROLE_COLOR=Object.fromEntries(ROLE_INFO.map(r=>[r[0],r[3]]));
+for(let i=0;i<34;i++){const st=document.createElement("div");st.className="star";const z=Math.random()*2.2+.6;st.style.cssText=`left:${Math.random()*100}vw;top:${Math.random()*70}vh;width:${z}px;height:${z}px;opacity:${.35+Math.random()*.65};animation-delay:${Math.random()*3}s`;document.body.appendChild(st)}
 $("#avatars").innerHTML=AVATARS.map(a=>`<button class="av${a===myAvatar?" sel":""}" data-av="${a}" title="${a==="icon"?"Icon VIP của game":""}">${avaHTML(a)}</button>`).join("");
 document.querySelectorAll(".av").forEach(b=>b.onclick=()=>{myAvatar=b.dataset.av;document.querySelectorAll(".av").forEach(x=>x.classList.toggle("sel",x===b));beep(700,.06)});
 document.querySelectorAll(".mode").forEach(m=>m.onclick=()=>{myMode=m.dataset.mode;document.querySelectorAll(".mode").forEach(x=>x.classList.toggle("sel",x===m))});
-$("#roleGallery").innerHTML=ROLE_INFO.map(r=>`<div class="rolecard"><div class="ic">${r[0]}</div><b>${r[1]}</b><span>${r[2]}</span></div>`).join("");
+$("#roleGallery").innerHTML=ROLE_INFO.map(r=>`<div class="rolecard" style="--rc:${r[3]}"><div class="ic"><img src="/icons/role-${r[0]}.webp" alt="${r[1]}" loading="lazy" decoding="async"></div><b>${r[1]}</b><span>${r[2]}</span></div>`).join("");
 function profile(){try{return JSON.parse(localStorage.getItem("ahaka_wolf_profile")||"{}")}catch(e){return{}}}
 function saveProfile(p){localStorage.setItem("ahaka_wolf_profile",JSON.stringify(p));renderProfile()}
 function renderProfile(){const p=profile();$("#profileLine").textContent=`🏆 Thắng ${p.wins||0}/${p.games||0} ván · 🪙 ${p.coins||0} xu VIP`}
@@ -903,7 +1171,7 @@ function showRoleReveal(){
   $("#overlayRoot").innerHTML=`<div class="overlay"><div>
     <div class="flipwrap"><div class="flipcard" id="flipCard">
       <div class="face"><img class="cardicon" src="/icon.webp" alt="Ma Sói VIP"><h3>MA SÓI VIP</h3><p>Vai của bạn đã được chia.<br>Giữ bí mật tuyệt đối nhé…</p></div>
-      <div class="face back"><div class="bigic">${esc(y.role_icon)}</div><h3>${esc(y.role_name)}</h3>
+      <div class="face back" style="--rc:${ROLE_COLOR[y.role]||"#f5c451"}"><img class="roleimg" src="/icons/role-${y.role}.webp" alt="${esc(y.role_name)}"><h3>${esc(y.role_name)}</h3>
       <p>${esc(y.role_desc)}</p>${y.lover?`<p style="margin-top:8px">💘 Người yêu: <b>${esc(y.lover)}</b></p>`:""}
       <p style="margin-top:10px;color:var(--gold2);font-weight:700">${y.team==="wolf"?"🐺 Phe Sói — đồng đội đã hiện trên bàn làng":y.team==="jester"?"🃏 Phe riêng — bị treo cổ là thắng":"🌾 Phe Dân Làng"}</p></div>
     </div></div>
@@ -913,20 +1181,51 @@ function showRoleReveal(){
   $("#flipBtn").onclick=async()=>{
     if(!flipped){flipped=true;$("#flipCard").classList.add("flipped");beep(880,.25,"triangle",.14);
       $("#flipBtn").textContent="🌙 VÀO ĐÊM ĐẦU TIÊN";return}
-    $("#overlayRoot").innerHTML="";$("#matching").classList.add("hidden");$("#game").classList.remove("hidden");
-    renderedChat=new Set();$("#chat").innerHTML="";
-    localMsg("🌕 Quản trò","Đêm đầu tiên buông xuống. Cả làng nhắm mắt… Sói ơi, dậy đi!");
-    renderAll();renderNight();
+    $("#overlayRoot").innerHTML="";
+    enterGame(false);
   };
 }
+function enterGame(resume){
+  $("#home").classList.add("hidden");$("#matching").classList.add("hidden");$("#game").classList.remove("hidden");
+  renderedChat=new Set(S.chat.map(m=>m.id));
+  $("#chat").innerHTML="";
+  if(resume){
+    S.chat.forEach(m=>$("#chat").appendChild(chatEl(m)));
+    localMsg("🌕 Quản trò","Đã khôi phục ván từ database — chơi tiếp đúng chỗ dở dang nhé!");
+    discussed=true;
+  }else{
+    localMsg("🌕 Quản trò","Đêm đầu tiên buông xuống. Cả làng nhắm mắt… Sói ơi, dậy đi!");
+  }
+  $("#chat").scrollTop=1e6;
+  renderAll();
+  if(S.phase==="night")renderNight();
+  else if(S.phase==="day")renderDay(!resume);
+  else if(S.phase==="hunter")renderHunter();
+  else renderEnded();
+}
+async function checkResume(){
+  const gid=localStorage.getItem("ahaka_wolf_game_id");
+  if(!gid)return;
+  try{
+    const d=await api(`/api/game/${gid}/state`);
+    if(!d.state||d.state.phase==="ended")return;
+    const st=d.state;
+    $("#resumeInfo").textContent=`Bạn là ${st.you.role_name} · ${st.phase==="night"?"Đêm":"Ngày"} ${st.day} · còn ${st.players.filter(p=>p.alive).length}/16 người sống. Reload trang không mất ván nữa đâu.`;
+    $("#resumeBox").classList.remove("hidden");
+    $("#resumeBtn").onclick=()=>{S=st;rewarded=false;enterGame(true)};
+    $("#discardBtn").onclick=()=>{localStorage.removeItem("ahaka_wolf_game_id");$("#resumeBox").classList.add("hidden")};
+  }catch(e){/* ván cũ không còn */}
+}
+checkResume();
 /* ---------- render chung ---------- */
 function renderAll(){
+  try{localStorage.setItem("ahaka_wolf_game_id",S.game_id)}catch(e){}
   const y=S.you, aliveN=S.players.filter(p=>p.alive).length;
   const pill=$("#phasePill");
   pill.textContent=S.phase==="night"?`🌙 Đêm ${S.day}`:S.phase==="day"?`☀️ Ngày ${S.day} — Thảo luận`:S.phase==="hunter"?"🏹 Thợ Săn bắn trả":"🏁 Kết thúc";
   pill.className="phasepill "+(S.phase==="day"?"day":"night");
   $("#aliveCount").textContent=`· còn ${aliveN}/16 người sống`;
-  $("#myCard").innerHTML=`<span style="font-size:26px">${esc(y.role_icon)}</span><div><b>${esc(y.role_name)}</b>
+  $("#myCard").innerHTML=`<img class="roleimg" src="/icons/role-${y.role}.webp" alt="${esc(y.role_name)}"><div><b>${esc(y.role_name)}</b>
     <div class="small">${y.alive?"💚 Đang sống":"💀 Đã chết — xem tiếp"}${y.lover?" · 💘 "+esc(y.lover):""}${y.potions?` · 🧪 cứu:${y.potions.save?"1":"0"} độc:${y.potions.poison?"1":"0"}`:""}</div></div>`;
   renderPlayers();
   $("#logBox").innerHTML="<b style='color:var(--gold2)'>📜 Nhật ký làng</b><br>"+S.log.map(l=>esc(l.text)).join("<br>");
@@ -936,6 +1235,7 @@ function renderPlayers(tally){
   $("#pgrid").innerHTML=S.players.map(p=>`
     <div class="pcard${p.is_you?" you":""}${p.alive?"":" dead"}" data-id="${p.id}">
       ${tally&&tally[p.id]?`<span class="votecount">🗳️ ${tally[p.id]}</span>`:""}
+      ${(S.claims||[]).some(c=>c.pid===p.id)?`<span class="claimbadge">🔮 nhận vai</span>`:""}
       <div class="ava">${avaHTML(p.avatar)}</div><b>${esc(p.name)}${p.is_you?" ⭐":""}</b>
       <span>${p.role_name?esc(p.role_icon+" "+p.role_name):esc(p.rank)+" · Lv."+p.level}</span>
     </div>`).join("");
@@ -981,7 +1281,7 @@ function renderNight(){
     actionHTML(`<p>💀 Bạn đã chết, linh hồn bay trên làng xem đêm ${S.day} diễn ra…</p>
       <div class="btnrow"><button class="btn" id="confirmBtn">👻 Xem đêm diễn ra</button></div>`);
     $("#confirmBtn").onclick=()=>submitNight({});
-    startTimer(90,()=>{if(!busy)submitNight({})});return;
+    startTimer(60,()=>{if(!busy)submitNight({})});return;
   }
   const conf={
     alpha:["🐺 Sói Chúa thức dậy! Chọn nạn nhân đêm nay (phiếu của bạn tính đôi). Đồng đội sói đã đánh dấu trên bàn.",1,"CẮN NGƯỜI NÀY"],
@@ -1003,7 +1303,7 @@ function renderNight(){
     refreshPicks();
   }
   howl();
-  startTimer(90,()=>{if(!busy){toast("⏱️ Hết giờ đêm — tự động qua đêm.");submitNight({})}});
+  startTimer(60,()=>{if(!busy){toast("⏱️ Hết giờ đêm — tự động qua đêm.");submitNight({})}});
 }
 async function submitNight(extra){
   if(busy)return;busy=true;stopTimer();pickMode=null;refreshPicks();
@@ -1037,7 +1337,7 @@ function renderWitch(d){
   const sb=$("#saveBtn");
   if(sb)sb.onclick=()=>{witchSave=!witchSave;sb.textContent=witchSave?"✅ Sẽ cứu — bấm để hủy":"💚 Dùng bình cứu "+d.victim_name;beep(760,.08)};
   $("#confirmBtn").onclick=()=>submitNight({witch_done:true,save:witchSave,poison:selected[0]||null});
-  refreshPicks();startTimer(90,()=>{if(!busy)submitNight({witch_done:true,save:false,poison:null})});
+  refreshPicks();startTimer(60,()=>{if(!busy)submitNight({witch_done:true,save:false,poison:null})});
 }
 /* ---------- ngày / chat ---------- */
 function renderDay(autoDiscuss){
@@ -1050,7 +1350,7 @@ function renderDay(autoDiscuss){
     </div>`);
   $("#moreChatBtn").onclick=()=>discuss("");
   $("#voteBtn").onclick=renderVote;
-  startTimer(180,()=>toast("⏱️ Thảo luận lâu rồi — cân nhắc bỏ phiếu treo cổ nhé!"));
+  startTimer(120,()=>toast("⏱️ Thảo luận lâu rồi — cân nhắc bỏ phiếu treo cổ nhé!"));
   if(autoDiscuss&&!discussed){discussed=true;setTimeout(()=>discuss(""),600)}
 }
 function localMsg(name,text){
@@ -1191,6 +1491,8 @@ function renderEnded(){
 }
 </script>
 </body></html>"""
+
+HTML_BYTES = HTML_PAGE.encode()
 
 if __name__ == "__main__":
     main()
