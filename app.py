@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""Ahaka Ma Sói VIP — 1 người chơi đấu 15 AI, chat bằng DeepSeek (có fallback offline).
+"""Ahaka Ma Sói VIP — 1 người chơi đấu 15 AI, chat bằng Gemini (có fallback offline).
 Chỉ dùng thư viện chuẩn Python để chạy nhẹ trên Render Free.
-DeepSeek key: biến môi trường DEEPSEEK_API_KEY trên Render, hoặc key người chơi
+Gemini key: biến môi trường GEMINI_API_KEY trên Render, hoặc key người chơi
 tự nhập trong trình duyệt (gửi kèm từng request, server không lưu)."""
-import json, os, random, re, secrets, threading, time, urllib.request, urllib.error
+import base64, json, os, random, re, secrets, threading, time, urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 PORT = int(os.environ.get("PORT", "10000"))
-DS_BASE = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/")
-DS_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")
-DS_ENV_KEY = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+GEMINI_BASE = os.environ.get("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
+GEMINI_ENV_KEY = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+try:
+    from icon_data import ICON_WEBP_B64
+    ICON_BYTES = base64.b64decode(ICON_WEBP_B64)
+except Exception:
+    ICON_BYTES = b""
 
 ROLES = {
     "alpha":   {"name": "Sói Chúa",  "icon": "👑🐺", "team": "wolf",    "desc": "Đầu đàn bầy sói. Phiếu cắn đêm của bạn tính gấp đôi. Ban ngày hãy giả làm dân làng thật khéo."},
@@ -76,7 +81,7 @@ def game_state(game):
                   "alive": me["alive"]},
           "chat": game["chat"][-80:], "log": game["log"][-30:],
           "winner": game["winner"], "win_text": game["win_text"],
-          "deepseek_env": bool(DS_ENV_KEY), "model": DS_MODEL}
+          "gemini_env": bool(GEMINI_ENV_KEY), "model": GEMINI_MODEL}
     if game["lovers"] and me["id"] in game["lovers"]:
         partner = next(p for p in game["players"] if p["id"] in game["lovers"] and p["id"] != me["id"])
         st["you"]["lover"] = partner["name"]
@@ -292,7 +297,7 @@ def resolve_night(game, ctx, witch_action):
     add_log(game, f"☀️ Ngày {game['day']} — cả làng thức dậy bàn bạc.", "day")
     return {"deaths": deaths, "events": events, "seer_result": ctx["seer_result"]}
 
-# ---------- Chat AI: DeepSeek + fallback ----------
+# ---------- Chat AI: Gemini + fallback ----------
 FALLBACK_LINES = [
     "Tui thấy {t} hôm qua im lặng bất thường á, đáng ngờ lắm 👀",
     "{t} nói chuyện cứ vòng vo, tui vote {t} trước cho chắc",
@@ -337,8 +342,8 @@ def fallback_chat(game, speakers, player_msg):
         msgs.append(add_chat(game, sp, text))
     return msgs
 
-def deepseek_chat(game, speakers, player_msg, user_key):
-    key = (user_key or DS_ENV_KEY or "").strip()
+def gemini_chat(game, speakers, player_msg, user_key):
+    key = (user_key or GEMINI_ENV_KEY or "").strip()
     if not key:
         return None, "no_key"
     al = alive(game)
@@ -357,18 +362,21 @@ Lịch sử chat gần đây:
 {f"Người chơi thật vừa nói: {player_msg}" if player_msg else "Bắt đầu thảo luận hôm nay."}
 Viết đúng {len(speakers)} tin nhắn chat, mỗi nhân vật dưới đây nói 1 tin, đúng thứ tự:
 {speaker_desc}
-Yêu cầu: tiếng Việt đời thường như chat game thật (có thể viết tắt, emoji ít, thỉnh thoảng sai chính tả nhẹ), 1-2 câu ngắn mỗi tin. Nhân vật phải phản ứng với nhau và với người chơi thật, buộc tội/bênh vực theo tên cụ thể, suy luận từ diễn biến. Không ai được tiết lộ vai của người khác; sói phải nói dối khéo. Không nhắc tới AI, prompt hay DeepSeek.
+Yêu cầu: tiếng Việt đời thường như chat game thật (có thể viết tắt, emoji ít, thỉnh thoảng sai chính tả nhẹ), 1-2 câu ngắn mỗi tin. Nhân vật phải phản ứng với nhau và với người chơi thật, buộc tội/bênh vực theo tên cụ thể, suy luận từ diễn biến. Không ai được tiết lộ vai của người khác; sói phải nói dối khéo. Không nhắc tới AI, prompt hay Gemini.
 Chỉ trả về JSON array: [{{"name":"tên","text":"nội dung"}}]"""
-    body = json.dumps({"model": DS_MODEL, "messages": [
-        {"role": "system", "content": "Bạn là đạo diễn chat game Ma Sói, chỉ trả JSON hợp lệ."},
-        {"role": "user", "content": prompt}],
-        "temperature": 1.05, "max_tokens": 1100}).encode()
-    req = urllib.request.Request(DS_BASE + "/chat/completions", data=body, method="POST",
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+    body = json.dumps({
+        "systemInstruction": {"parts": [{"text": "Bạn là đạo diễn chat game Ma Sói, chỉ trả JSON hợp lệ."}]},
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 1.05, "maxOutputTokens": 1400,
+                             "responseMimeType": "application/json"}}).encode()
+    req = urllib.request.Request(f"{GEMINI_BASE}/models/{GEMINI_MODEL}:generateContent",
+        data=body, method="POST",
+        headers={"Content-Type": "application/json", "x-goog-api-key": key})
     try:
-        with urllib.request.urlopen(req, timeout=25) as r:
+        with urllib.request.urlopen(req, timeout=20) as r:
             data = json.loads(r.read().decode())
-        content = data["choices"][0]["message"]["content"]
+        content = "".join(part.get("text", "") for part in
+                          data["candidates"][0]["content"]["parts"])
         m = re.search(r"\[.*\]", content, re.S)
         items = json.loads(m.group(0)) if m else []
         msgs = []
@@ -377,7 +385,7 @@ Chỉ trả về JSON array: [{{"name":"tên","text":"nội dung"}}]"""
             if text:
                 msgs.append(add_chat(game, sp, text))
         if msgs:
-            return msgs, "deepseek"
+            return msgs, "gemini"
         return None, "empty"
     except urllib.error.HTTPError as e:
         return None, f"http_{e.code}"
@@ -400,7 +408,7 @@ def discuss(game, player_msg, user_key):
     random.shuffle(speakers)
     n = 4 if player_msg else 7
     speakers = speakers[:n]
-    msgs, source = deepseek_chat(game, speakers, player_msg, user_key)
+    msgs, source = gemini_chat(game, speakers, player_msg, user_key)
     if not msgs:
         msgs = fallback_chat(game, speakers, player_msg)
         source = "fallback:" + source
@@ -475,7 +483,7 @@ class Handler(BaseHTTPRequestHandler):
         try: return json.loads(self.rfile.read(n).decode() or "{}")
         except Exception: return {}
     def user_key(self):
-        k = (self.headers.get("X-DeepSeek-Key") or "").strip()
+        k = (self.headers.get("X-Gemini-Key") or "").strip()
         return k if 10 <= len(k) <= 200 else ""
     def get_game(self, gid):
         with LOCK:
@@ -493,8 +501,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers(); self.wfile.write(body)
+        elif path in ("/icon.webp", "/favicon.ico"):
+            if not ICON_BYTES: return self.send_json({"error": "no icon"}, 404)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/webp")
+            self.send_header("Content-Length", str(len(ICON_BYTES)))
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers(); self.wfile.write(ICON_BYTES)
         elif path == "/api/health":
-            self.send_json({"ok": True, "version": VERSION, "deepseek_env": bool(DS_ENV_KEY), "model": DS_MODEL})
+            self.send_json({"ok": True, "version": VERSION, "gemini_env": bool(GEMINI_ENV_KEY), "model": GEMINI_MODEL})
         elif path.startswith("/api/game/") and path.endswith("/state"):
             game = self.get_game(path.split("/")[3])
             if not game: return self.send_json({"error": "Ván không còn tồn tại (server vừa khởi động lại). Hãy ghép trận mới."}, 404)
@@ -512,23 +527,25 @@ class Handler(BaseHTTPRequestHandler):
             game = new_game(name, avatar, mode)
             with LOCK: GAMES[game["id"]] = game
             return self.send_json({"state": game_state(game)})
-        if path == "/api/deepseek/test":
-            key = self.user_key() or DS_ENV_KEY
+        if path == "/api/gemini/test":
+            key = self.user_key() or GEMINI_ENV_KEY
             if not key: return self.send_json({"ok": False, "error": "Chưa có API key."})
-            body = json.dumps({"model": DS_MODEL, "messages": [{"role": "user", "content": "hi"}],
-                               "max_tokens": 5}).encode()
-            req = urllib.request.Request(DS_BASE + "/chat/completions", data=body, method="POST",
-                headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+            body = json.dumps({"contents": [{"parts": [{"text": "hi"}]}],
+                               "generationConfig": {"maxOutputTokens": 5}}).encode()
+            req = urllib.request.Request(f"{GEMINI_BASE}/models/{GEMINI_MODEL}:generateContent",
+                data=body, method="POST",
+                headers={"Content-Type": "application/json", "x-goog-api-key": key})
             try:
-                with urllib.request.urlopen(req, timeout=20) as r:
+                with urllib.request.urlopen(req, timeout=12) as r:
                     json.loads(r.read().decode())
-                return self.send_json({"ok": True, "model": DS_MODEL})
+                return self.send_json({"ok": True, "model": GEMINI_MODEL})
             except urllib.error.HTTPError as e:
-                hint = {401: "Key sai hoặc đã bị thu hồi.", 402: "Tài khoản DeepSeek hết số dư, cần nạp thêm.",
-                        429: "Bị giới hạn tốc độ, thử lại sau."}.get(e.code, f"DeepSeek trả lỗi {e.code}.")
+                hint = {400: "Key Gemini sai định dạng hoặc đã bị thu hồi.",
+                        403: "Key bị chặn quyền truy cập Gemini API.",
+                        429: "Hết quota Gemini miễn phí hôm nay hoặc bị giới hạn tốc độ, thử lại sau."}.get(e.code, f"Gemini trả lỗi {e.code}.")
                 return self.send_json({"ok": False, "error": hint})
             except Exception:
-                return self.send_json({"ok": False, "error": "Không kết nối được tới DeepSeek."})
+                return self.send_json({"ok": False, "error": "Không kết nối được tới Gemini."})
         m = re.match(r"^/api/game/([a-f0-9]+)/(night|discuss|vote|hunter)$", path)
         if not m: return self.send_json({"error": "not found"}, 404)
         game = self.get_game(m.group(1))
@@ -586,14 +603,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"deaths": deaths, "events": events, "state": game_state(game)})
 
 def main():
-    print(f"Ahaka Ma Soi VIP v{VERSION} on :{PORT} deepseek_env={bool(DS_ENV_KEY)} model={DS_MODEL}")
+    print(f"Ahaka Ma Soi VIP v{VERSION} on :{PORT} gemini_env={bool(GEMINI_ENV_KEY)} model={GEMINI_MODEL}")
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 
 HTML_PAGE = r"""<!DOCTYPE html>
 <html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Ahaka Ma Sói VIP — 15 AI đấu người chơi</title>
-<meta name="description" content="Game Ma Sói VIP: ghép trận với 15 AI biết chat như thật bằng DeepSeek, đủ vai Sói Chúa, Tiên Tri, Phù Thủy, Thợ Săn...">
+<meta name="description" content="Game Ma Sói VIP: ghép trận với 15 AI biết chat như thật bằng Gemini, đủ vai Sói Chúa, Tiên Tri, Phù Thủy, Thợ Săn...">
+<link rel="icon" type="image/webp" href="/icon.webp">
+<link rel="apple-touch-icon" href="/icon.webp">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{--gold:#f5c451;--gold2:#ffdf8e;--red:#e63946;--bg:#070510;--card:rgba(24,18,44,.82);--line:rgba(245,196,81,.35);--txt:#f3ead8;--mut:#b8a888}
@@ -608,7 +627,14 @@ body.shake{animation:shake .5s}@keyframes shake{0%,100%{transform:none}20%{trans
 @keyframes fogMove{to{transform:translateX(6%)}}
 .wrap{max-width:1180px;margin:0 auto;padding:18px 14px 60px}
 .logo{text-align:center;padding:26px 0 6px}
-.logo .crown{font-size:30px;filter:drop-shadow(0 0 12px gold)}
+.gameicon{width:128px;height:128px;border-radius:30px;border:2px solid var(--gold);box-shadow:0 0 44px rgba(245,196,81,.45),0 18px 44px rgba(0,0,0,.6);animation:floaty 3.6s ease-in-out infinite}
+@keyframes floaty{50%{transform:translateY(-8px)}}
+.avaimg{width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block}
+.av{overflow:hidden;padding:0}.av img{width:100%;height:100%;object-fit:cover;display:block}
+.pcard .ava img{width:44px;height:44px;border-radius:13px;object-fit:cover;border:1.5px solid var(--gold)}
+.slot .ava img{width:46px;height:46px;border-radius:13px;object-fit:cover}
+.radar .core img{width:104px;height:104px;border-radius:26px;object-fit:cover;box-shadow:0 0 30px rgba(245,196,81,.5)}
+.face .cardicon{width:168px;height:168px;border-radius:36px;border:2px solid var(--gold);box-shadow:0 0 44px rgba(245,196,81,.45)}
 h1{font-size:clamp(38px,8vw,68px);letter-spacing:2px;background:linear-gradient(180deg,#fff6da,var(--gold) 55%,#b97e10);-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:0 0 34px rgba(245,196,81,.25)}
 .logo p{color:var(--mut);margin-top:6px;font-size:15px}
 .vipbadge{display:inline-block;margin-top:10px;padding:5px 16px;border:1px solid var(--line);border-radius:99px;color:var(--gold2);background:rgba(245,196,81,.08);font-weight:700;letter-spacing:2px;font-size:12px}
@@ -717,9 +743,9 @@ footer{text-align:center;color:var(--mut);font-size:12.5px;margin-top:34px;line-
 <div class="wrap">
 <!-- HOME -->
 <section id="home">
-  <div class="logo"><div class="crown">👑</div><h1>MA SÓI VIP</h1>
+  <div class="logo"><img class="gameicon" src="/icon.webp" alt="Icon Ma Sói VIP"><h1>MA SÓI VIP</h1>
   <p>1 mình bạn đấu <b>15 AI</b> biết chat, nói dối và đổ tội như người thật</p>
-  <span class="vipbadge">✦ AHKAKA ARENA ✦ DEEPSEEK AI ✦</span></div>
+  <span class="vipbadge">✦ AHKAKA ARENA ✦ GEMINI AI ✦</span></div>
   <div class="grid2">
     <div class="panel">
       <h2>⚔️ Vào trận</h2>
@@ -737,15 +763,15 @@ footer{text-align:center;color:var(--mut);font-size:12.5px;margin-top:34px;line-
       <p class="small" style="margin-top:6px">16 người/ván: 4 Sói (có Sói Chúa) · Tiên Tri · Phù Thủy · Bảo Vệ · Thợ Săn · Thần Tình Yêu · Kẻ Ngốc · Già Làng · 5 Dân Làng.</p>
     </div>
     <div class="panel">
-      <h2>🤖 AI chat bằng DeepSeek</h2>
+      <h2>✨ AI chat bằng Gemini</h2>
       <div class="dsstatus" id="dsStatus">Đang kiểm tra kết nối…</div>
-      <label>API key DeepSeek của bạn (nếu server chưa gắn)</label>
-      <input type="password" id="dsKey" placeholder="sk-…" autocomplete="off">
+      <label>API key Gemini của bạn (nếu server chưa gắn)</label>
+      <input type="password" id="dsKey" placeholder="AIza…" autocomplete="off">
       <div class="btnrow" style="margin-top:2px">
         <button class="btn small" id="dsSave">💾 Lưu key</button>
         <button class="btn small ghost" id="dsTest">🔌 Test kết nối</button>
       </div>
-      <p class="small" style="margin-top:12px">Key chỉ lưu trong trình duyệt của bạn và gửi tới server này khi AI chat để gọi DeepSeek — server không lưu key. Chưa có key vẫn chơi được: AI dùng bộ não dự phòng, kém "người" hơn một chút.</p>
+      <p class="small" style="margin-top:12px">Chưa có key? Lấy miễn phí tại <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--gold2)">Google AI Studio</a> bằng tài khoản Google, không cần thẻ. Key chỉ lưu trong trình duyệt của bạn và gửi tới server này khi AI chat để gọi Gemini — server không lưu key. Chưa có key vẫn chơi được: AI dùng bộ não dự phòng, kém "người" hơn một chút.</p>
       <h2 style="margin-top:20px">📜 Luật nhanh</h2>
       <p class="small">🌙 Đêm: sói cắn người, các vai đặc biệt hành động bí mật.<br>
       ☀️ Ngày: cả làng chat thảo luận, bạn gõ tin nhắn để buộc tội / bênh vực — AI sẽ phản ứng thật theo lời bạn.<br>
@@ -753,13 +779,13 @@ footer{text-align:center;color:var(--mut);font-size:12.5px;margin-top:34px;line-
     </div>
   </div>
   <div class="panel" style="margin-top:16px"><h2>🃏 Các vai trong ván</h2><div class="roles" id="roleGallery"></div></div>
-  <footer>Ahaka Ma Sói VIP · Chạy trên Render · AI chat: DeepSeek<br>Render Free ngủ sau ~15 phút không ai vào — lần mở đầu có thể chờ ~30 giây để server thức dậy.</footer>
+  <footer>Ahaka Ma Sói VIP · Chạy trên Render · AI chat: Gemini<br>Render Free ngủ sau ~15 phút không ai vào — lần mở đầu có thể chờ ~30 giây để server thức dậy.</footer>
 </section>
 <!-- MATCHING -->
 <section id="matching" class="hidden">
   <div class="logo"><h1 style="font-size:clamp(30px,6vw,46px)">ĐANG GHÉP TRẬN</h1><p id="matchStatus">Đang tìm người chơi trong khu vực VIP…</p></div>
   <div class="panel">
-    <div class="radar"><div class="sweep"></div><div class="core">🐺</div></div>
+    <div class="radar"><div class="sweep"></div><div class="core"><img src="/icon.webp" alt="Ma Sói VIP"></div></div>
     <div style="text-align:center;font-weight:800" id="matchCount">0/16 người chơi</div>
     <div class="slots" id="slots"></div>
   </div>
@@ -798,11 +824,12 @@ const $=s=>document.querySelector(s);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 let S=null, selected=[], pickMode=null, pickMax=1, busy=false, renderedChat=new Set(), timerInt=null, soundOn=true, discussed=false;
-let myAvatar="🐺", myMode="vip";
-const AVATARS=["🐺","🦊","🐉","👑","🥷","🦉","🐯","🦄","👻","🔥"];
+let myAvatar="icon", myMode="vip";
+const AVATARS=["icon","🐺","🦊","🐉","👑","🥷","🦉","🐯","🦄","👻","🔥"];
+function avaHTML(a){return a==="icon"?'<img src="/icon.webp" alt="icon">':esc(a)}
 const ROLE_INFO=[["👑🐺","Sói Chúa","Đầu đàn, phiếu cắn tính đôi"],["🐺","Ma Sói","Cắn người mỗi đêm"],["🔮","Tiên Tri","Soi thân phận"],["🧪","Phù Thủy","1 cứu + 1 độc"],["🛡️","Bảo Vệ","Chặn sói cắn"],["🏹","Thợ Săn","Chết kéo theo 1 người"],["💘","Thần Tình Yêu","Ghép đôi tình nhân"],["🃏","Kẻ Ngốc","Bị treo cổ là thắng"],["🧙","Già Làng","Thoát sói cắn 1 lần"],["🌾","Dân Làng","Phân tích & vote"]];
 for(let i=0;i<70;i++){const st=document.createElement("div");st.className="star";const z=Math.random()*2.2+.6;st.style.cssText=`left:${Math.random()*100}vw;top:${Math.random()*70}vh;width:${z}px;height:${z}px;opacity:${.35+Math.random()*.65};animation-delay:${Math.random()*3}s`;document.body.appendChild(st)}
-$("#avatars").innerHTML=AVATARS.map(a=>`<button class="av${a===myAvatar?" sel":""}" data-av="${a}">${a}</button>`).join("");
+$("#avatars").innerHTML=AVATARS.map(a=>`<button class="av${a===myAvatar?" sel":""}" data-av="${a}" title="${a==="icon"?"Icon VIP của game":""}">${avaHTML(a)}</button>`).join("");
 document.querySelectorAll(".av").forEach(b=>b.onclick=()=>{myAvatar=b.dataset.av;document.querySelectorAll(".av").forEach(x=>x.classList.toggle("sel",x===b));beep(700,.06)});
 document.querySelectorAll(".mode").forEach(m=>m.onclick=()=>{myMode=m.dataset.mode;document.querySelectorAll(".mode").forEach(x=>x.classList.toggle("sel",x===m))});
 $("#roleGallery").innerHTML=ROLE_INFO.map(r=>`<div class="rolecard"><div class="ic">${r[0]}</div><b>${r[1]}</b><span>${r[2]}</span></div>`).join("");
@@ -810,10 +837,10 @@ function profile(){try{return JSON.parse(localStorage.getItem("ahaka_wolf_profil
 function saveProfile(p){localStorage.setItem("ahaka_wolf_profile",JSON.stringify(p));renderProfile()}
 function renderProfile(){const p=profile();$("#profileLine").textContent=`🏆 Thắng ${p.wins||0}/${p.games||0} ván · 🪙 ${p.coins||0} xu VIP`}
 renderProfile();
-function dsKey(){return localStorage.getItem("ahaka_ds_key")||""}
+function dsKey(){return localStorage.getItem("ahaka_gemini_key")||""}
 $("#dsKey").value=dsKey();
 async function api(path,body){
-  const r=await fetch(path,{method:body?"POST":"GET",headers:{"Content-Type":"application/json","X-DeepSeek-Key":dsKey()},
+  const r=await fetch(path,{method:body?"POST":"GET",headers:{"Content-Type":"application/json","X-Gemini-Key":dsKey()},
     body:body?JSON.stringify(body):undefined});
   const d=await r.json().catch(()=>({}));
   if(!r.ok)throw new Error(d.error||("Lỗi "+r.status));
@@ -821,16 +848,16 @@ async function api(path,body){
 }
 async function checkDS(){
   try{const h=await api("/api/health");
-    $("#dsStatus").innerHTML=h.deepseek_env?`✅ Server đã gắn sẵn DeepSeek (<b>${esc(h.model)}</b>) — AI chat thật 100%.`
+    $("#dsStatus").innerHTML=h.gemini_env?`✅ Server đã gắn sẵn Gemini (<b>${esc(h.model)}</b>) — AI chat thật 100%.`
       :(dsKey()?`🔑 Đang dùng API key bạn đã lưu trong trình duyệt (model ${esc(h.model)}). Bấm Test để kiểm tra.`
-               :`⚠️ Server chưa gắn DeepSeek key. Dán key của bạn vào ô dưới để AI chat như thật, hoặc chơi tạm bằng bộ não dự phòng.`);
+               :`⚠️ Server chưa gắn Gemini key. Dán key của bạn vào ô dưới để AI chat như thật, hoặc chơi tạm bằng bộ não dự phòng.`);
   }catch(e){$("#dsStatus").textContent="Không kiểm tra được server."}
 }
 checkDS();
-$("#dsSave").onclick=()=>{const k=$("#dsKey").value.trim();if(k)localStorage.setItem("ahaka_ds_key",k);else localStorage.removeItem("ahaka_ds_key");toast(k?"Đã lưu key trong trình duyệt 🔑":"Đã xóa key.");checkDS()};
-$("#dsTest").onclick=async()=>{const k=$("#dsKey").value.trim();if(k)localStorage.setItem("ahaka_ds_key",k);
+$("#dsSave").onclick=()=>{const k=$("#dsKey").value.trim();if(k)localStorage.setItem("ahaka_gemini_key",k);else localStorage.removeItem("ahaka_gemini_key");toast(k?"Đã lưu key trong trình duyệt 🔑":"Đã xóa key.");checkDS()};
+$("#dsTest").onclick=async()=>{const k=$("#dsKey").value.trim();if(k)localStorage.setItem("ahaka_gemini_key",k);
   $("#dsTest").disabled=true;$("#dsTest").textContent="Đang test…";
-  try{const d=await api("/api/deepseek/test",{});toast(d.ok?`✅ DeepSeek OK (${d.model}) — AI sẽ chat thật!`:"❌ "+d.error)}
+  try{const d=await api("/api/gemini/test",{});toast(d.ok?`✅ Gemini OK (${d.model}) — AI sẽ chat thật!`:"❌ "+d.error)}
   catch(e){toast("❌ "+e.message)}
   $("#dsTest").disabled=false;$("#dsTest").textContent="🔌 Test kết nối";checkDS()};
 function toast(t){const el=document.createElement("div");el.className="toast";el.textContent=t;document.body.appendChild(el);setTimeout(()=>el.remove(),3800)}
@@ -860,7 +887,7 @@ async function startMatch(){
     for(let i=0;i<order.length;i++){
       const p=order[i];await sleep(i===0?500:260+Math.random()*430);
       const el=$("#slot"+i);el.className="slot filled";
-      el.innerHTML=`<div class="ava">${esc(p.avatar)}</div><div><b>${esc(p.name)}${p.is_you?" (bạn)":""} ${p.vip?"👑":""}</b><span>${esc(p.rank)} · Lv.${p.level} · ping ${p.ping}ms</span></div>`;
+      el.innerHTML=`<div class="ava">${avaHTML(p.avatar)}</div><div><b>${esc(p.name)}${p.is_you?" (bạn)":""} ${p.vip?"👑":""}</b><span>${esc(p.rank)} · Lv.${p.level} · ping ${p.ping}ms</span></div>`;
       $("#matchCount").textContent=`${i+1}/16 người chơi`;
       $("#matchStatus").textContent=statuses[Math.min(statuses.length-1,Math.floor(i/5))];
       beep(520+i*28,.07,"sine",.06);
@@ -875,7 +902,7 @@ function showRoleReveal(){
   const y=S.you;
   $("#overlayRoot").innerHTML=`<div class="overlay"><div>
     <div class="flipwrap"><div class="flipcard" id="flipCard">
-      <div class="face"><div class="bigic">🌕</div><h3>MA SÓI VIP</h3><p>Vai của bạn đã được chia.<br>Giữ bí mật tuyệt đối nhé…</p></div>
+      <div class="face"><img class="cardicon" src="/icon.webp" alt="Ma Sói VIP"><h3>MA SÓI VIP</h3><p>Vai của bạn đã được chia.<br>Giữ bí mật tuyệt đối nhé…</p></div>
       <div class="face back"><div class="bigic">${esc(y.role_icon)}</div><h3>${esc(y.role_name)}</h3>
       <p>${esc(y.role_desc)}</p>${y.lover?`<p style="margin-top:8px">💘 Người yêu: <b>${esc(y.lover)}</b></p>`:""}
       <p style="margin-top:10px;color:var(--gold2);font-weight:700">${y.team==="wolf"?"🐺 Phe Sói — đồng đội đã hiện trên bàn làng":y.team==="jester"?"🃏 Phe riêng — bị treo cổ là thắng":"🌾 Phe Dân Làng"}</p></div>
@@ -909,7 +936,7 @@ function renderPlayers(tally){
   $("#pgrid").innerHTML=S.players.map(p=>`
     <div class="pcard${p.is_you?" you":""}${p.alive?"":" dead"}" data-id="${p.id}">
       ${tally&&tally[p.id]?`<span class="votecount">🗳️ ${tally[p.id]}</span>`:""}
-      <div class="ava">${esc(p.avatar)}</div><b>${esc(p.name)}${p.is_you?" ⭐":""}</b>
+      <div class="ava">${avaHTML(p.avatar)}</div><b>${esc(p.name)}${p.is_you?" ⭐":""}</b>
       <span>${p.role_name?esc(p.role_icon+" "+p.role_name):esc(p.rank)+" · Lv."+p.level}</span>
     </div>`).join("");
   document.querySelectorAll(".pcard").forEach(c=>c.onclick=()=>pickPlayer(c.dataset.id));
@@ -1028,12 +1055,12 @@ function renderDay(autoDiscuss){
 }
 function localMsg(name,text){
   const el=document.createElement("div");el.className="msg";
-  el.innerHTML=`<div class="ava">🌕</div><div class="bubble"><div class="who">${esc(name)}</div>${esc(text)}</div>`;
+  el.innerHTML=`<div class="ava"><img class="avaimg" src="/icon.webp" alt=""></div><div class="bubble"><div class="who">${esc(name)}</div>${esc(text)}</div>`;
   $("#chat").appendChild(el);$("#chat").scrollTop=1e6;
 }
 function chatEl(m){
   const el=document.createElement("div");el.className="msg"+(m.pid==="you"?" me":"");
-  el.innerHTML=`<div class="ava">${esc(m.avatar)}</div><div class="bubble"><div class="who">${esc(m.name)}${m.pid==="you"?" (bạn)":""}</div>${esc(m.text)}</div>`;
+  el.innerHTML=`<div class="ava">${avaHTML(m.avatar)}</div><div class="bubble"><div class="who">${esc(m.name)}${m.pid==="you"?" (bạn)":""}</div>${esc(m.text)}</div>`;
   return el;
 }
 async function discuss(message){
@@ -1044,13 +1071,13 @@ async function discuss(message){
   try{
     const d=await api(`/api/game/${S.game_id}/discuss`,{message});
     S=d.state;
-    $("#chatSource").textContent=d.source==="deepseek"?"· 🤖 DeepSeek đang điều khiển AI":"· AI dự phòng (gắn key DeepSeek để chat thật hơn)";
+    $("#chatSource").textContent=d.source==="gemini"?"· ✨ Gemini đang điều khiển AI":"· AI dự phòng (gắn key Gemini để chat thật hơn)";
     const fresh=S.chat.filter(m=>!renderedChat.has(m.id));
     for(const m of fresh){
       renderedChat.add(m.id);
       if(m.pid==="you"){if(tempEl)tempEl.replaceWith(chatEl(m));continue}
       const tp=document.createElement("div");tp.className="msg";
-      tp.innerHTML=`<div class="ava">${esc(m.avatar)}</div><div class="bubble"><div class="who">${esc(m.name)} đang gõ…</div><div class="typing"><i></i><i></i><i></i></div></div>`;
+      tp.innerHTML=`<div class="ava">${avaHTML(m.avatar)}</div><div class="bubble"><div class="who">${esc(m.name)} đang gõ…</div><div class="typing"><i></i><i></i><i></i></div></div>`;
       $("#chat").appendChild(tp);$("#chat").scrollTop=1e6;
       await sleep(650+Math.random()*950);
       tp.replaceWith(chatEl(m));$("#chat").scrollTop=1e6;beep(500+Math.random()*300,.05,"sine",.035);
